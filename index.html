@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Click Me</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      background-color: #050508;
+      overflow: hidden;
+      touch-action: none;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    }
+
+    #canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      cursor: pointer;
+    }
+
+    #song-player {
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="canvas"></canvas>
+
+  <audio id="song-player" preload="auto">
+    <source src="heaven-can-wait.mp3.mp3" type="audio/mpeg" />
+    <source src="heaven-can-wait.mp3" type="audio/mpeg" />
+  </audio>
+
+  <script>
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const audioEl = document.getElementById('song-player');
+
+    let width = (canvas.width = window.innerWidth);
+    let height = (canvas.height = window.innerHeight);
+
+    const SEQUENCE = [
+      { start: 0.0, duration: 4.4, text: 'If the Lord should come for me before I wake' },
+      { start: 4.4, duration: 4.6, text: "I wouldn't want to go if I can't see your face" },
+      { start: 9.0, duration: 3.1, text: "Can't hold you close" },
+      { start: 12.1, duration: 3.8, text: 'What good would Heaven be?' },
+      { start: 15.9, duration: 4.6, text: "If the angels came for me, I'd tell them no" },
+      { start: 20.5, duration: 4.5, text: "I don't wanna leave my baby alone" },
+      { start: 25.0, duration: 4.5, text: "I don't want nobody else to hold you" },
+      { start: 29.5, duration: 4.2, text: "That's a chance I'll take" },
+      { start: 33.7, duration: 4.3, text: "Baby, I'll stay, Heaven can wait" },
+      { start: 38.0, duration: 4.5, text: 'I love you' }
+    ];
+
+    const TOTAL_TIME = 42.5;
+
+    let state = 'idle';
+    let elapsed = 0;
+    let activeText = 'Click me';
+    let lastFrame = performance.now();
+
+    let audioCtx = null;
+    let synthInterval = null;
+    let synthStep = 0;
+    let usingRealAudio = false;
+
+    const notes = [261.63, 329.63, 392.00, 493.88, 220.00, 261.63, 329.63, 392.00, 174.61, 220.00, 261.63, 349.23];
+
+    function playSynthTone() {
+      if (!audioCtx || state !== 'playing' || usingRealAudio) return;
+      const now = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(notes[synthStep % notes.length], now);
+
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(0.11, now + 0.08);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.85);
+
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + 0.9);
+      synthStep++;
+    }
+
+    function startSynthFallback() {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContextClass) return;
+      if (!audioCtx) audioCtx = new AudioContextClass();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      clearInterval(synthInterval);
+      playSynthTone();
+      synthInterval = setInterval(playSynthTone, 700);
+    }
+
+    function stopAllSound() {
+      clearInterval(synthInterval);
+      synthInterval = null;
+      audioEl.pause();
+      audioEl.currentTime = 0;
+    }
+
+    let particles = [];
+    const palette = ['#ff1e56', '#ff4d6d', '#ff8fa3', '#ffffff', '#ff0a54'];
+
+    class Particle {
+      constructor(x, y, color) {
+        this.x = Math.random() * width;
+        this.y = Math.random() * height;
+        this.baseX = x;
+        this.baseY = y;
+        this.size = width < 500 ? Math.random() * 1.6 + 1.0 : Math.random() * 2.1 + 1.2;
+        this.color = color;
+        this.seed = Math.random() * 100;
+      }
+
+      update(nowSec) {
+        const jx = Math.sin(nowSec * 2.2 + this.seed) * 1.2;
+        const jy = Math.cos(nowSec * 2.2 + this.seed) * 1.2;
+        this.x += ((this.baseX + jx) - this.x) * 0.11;
+        this.y += ((this.baseY + jy) - this.y) * 0.11;
+      }
+
+      draw() {
+        ctx.fillStyle = this.color;
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    function wrapLines(text, maxChars) {
+      const words = text.split(' ');
+      const lines = [];
+      let line = '';
+      for (const w of words) {
+        const next = line ? `${line} ${w}` : w;
+        if (next.length <= maxChars) {
+          line = next;
+        } else {
+          if (line) lines.push(line);
+          line = w;
+        }
+      }
+      if (line) lines.push(line);
+      return lines;
+    }
+
+    function setParticlesForText(text) {
+      if (text === activeText && particles.length > 0) return;
+      activeText = text;
+      if (!text) {
+        particles = [];
+        return;
+      }
+
+      const off = document.createElement('canvas');
+      const offCtx = off.getContext('2d');
+      off.width = width;
+      off.height = height;
+
+      const isPortrait = height >= width;
+      const isClickMe = text === 'Click me';
+      const maxChars = isClickMe ? 16 : (isPortrait ? 18 : 34);
+      const lines = wrapLines(text, maxChars);
+
+      const fontSize = isClickMe
+        ? Math.min(width * 0.12, 54)
+        : (isPortrait ? Math.min(width * 0.085, 36) : Math.min(width * 0.055, 54));
+
+      const lineGap = fontSize * 1.32;
+      const totalH = lines.length * lineGap;
+      const startY = height * 0.5 - totalH / 2 + lineGap / 2;
+
+      offCtx.fillStyle = '#ffffff';
+      offCtx.font = `800 ${fontSize}px "Segoe UI", system-ui, sans-serif`;
+      offCtx.textAlign = 'center';
+      offCtx.textBaseline = 'middle';
+
+      lines.forEach((ln, i) => {
+        offCtx.fillText(ln, width / 2, startY + i * lineGap);
+      });
+
+      const data = offCtx.getImageData(0, 0, width, height).data;
+      const step = isPortrait ? 4 : 5;
+      const targets = [];
+
+      for (let y = 0; y < height; y += step) {
+        for (let x = 0; x < width; x += step) {
+          if (data[(y * width + x) * 4 + 3] > 128) {
+            targets.push({
+              x,
+              y,
+              color: palette[Math.floor(Math.random() * palette.length)]
+            });
+          }
+        }
+      }
+
+      if (particles.length === 0) {
+        particles = targets.map((t) => new Particle(t.x, t.y, t.color));
+      } else {
+        for (let i = 0; i < targets.length; i++) {
+          if (i < particles.length) {
+            particles[i].baseX = targets[i].x;
+            particles[i].baseY = targets[i].y;
+            particles[i].color = targets[i].color;
+          } else {
+            particles.push(new Particle(targets[i].x, targets[i].y, targets[i].color));
+          }
+        }
+        if (particles.length > targets.length) {
+          particles.length = targets.length;
+        }
+      }
+    }
+
+    function drawLines() {
+      if (particles.length === 0) return;
+      const maxDistSq = (width < 500 ? 11 : 14) ** 2;
+      const step = particles.length > 900 ? 2 : 1;
+
+      ctx.strokeStyle = 'rgba(255, 42, 85, 0.34)';
+      ctx.lineWidth = 0.75;
+      ctx.beginPath();
+
+      for (let i = 0; i < particles.length; i += step) {
+        for (let j = i + 1; j < Math.min(i + 14, particles.length); j += step) {
+          const dx = particles[i].x - particles[j].x;
+          const dy = particles[i].y - particles[j].y;
+          if (dx * dx + dy * dy < maxDistSq) {
+            ctx.moveTo(particles[i].x, particles[i].y);
+            ctx.lineTo(particles[j].x, particles[j].y);
+          }
+        }
+      }
+      ctx.stroke();
+    }
+
+    class Heart {
+      constructor() {
+        this.reset(true);
+      }
+
+      reset(randY = false) {
+        this.x = Math.random() * width;
+        this.y = randY ? Math.random() * height : -24;
+        this.size = Math.random() * 10 + 7;
+        this.vy = Math.random() * 1.2 + 0.7;
+        this.phase = Math.random() * Math.PI * 2;
+        this.alpha = Math.random() * 0.5 + 0.25;
+        this.color = Math.random() > 0.35 ? '#ff2a55' : '#ff8fa3';
+      }
+
+      update() {
+        this.phase += 0.03;
+        this.y += this.vy;
+        this.x += Math.sin(this.phase) * 0.65;
+        if (this.y > height + 25) this.reset(false);
+      }
+
+      draw() {
+        ctx.save();
+        ctx.translate(this.x, this.y);
+        ctx.globalAlpha = this.alpha;
+        ctx.fillStyle = this.color;
+        const s = this.size / 16;
+        ctx.scale(s, s);
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.bezierCurveTo(-10, -10, -20, 5, 0, 20);
+        ctx.bezierCurveTo(20, 5, 10, -10, 0, 0);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    class Sparkle {
+      constructor() {
+        this.reset(true);
+      }
+
+      reset(randY = false) {
+        this.x = Math.random() * width;
+        this.y = randY ? Math.random() * height : -10;
+        this.r = Math.random() * 2 + 0.6;
+        this.vy = Math.random() * 1.1 + 0.4;
+        this.twinkle = Math.random() * Math.PI * 2;
+        this.speed = Math.random() * 0.05 + 0.02;
+      }
+
+      update() {
+        this.y += this.vy;
+        this.twinkle += this.speed;
+        if (this.y > height + 10) this.reset(false);
+      }
+
+      draw() {
+        ctx.save();
+        ctx.globalAlpha = 0.25 + 0.75 * Math.abs(Math.sin(this.twinkle));
+        ctx.fillStyle = '#fff0f3';
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, this.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    const hearts = Array.from({ length: 24 }, () => new Heart());
+    const sparkles = Array.from({ length: 55 }, () => new Sparkle());
+
+    function startExperience() {
+      if (state !== 'idle') return;
+      state = 'playing';
+      elapsed = 0;
+      synthStep = 0;
+
+      audioEl.currentTime = 0;
+      audioEl.play().then(() => {
+        usingRealAudio = true;
+      }).catch(() => {
+        usingRealAudio = false;
+        startSynthFallback();
+      });
+    }
+
+    canvas.addEventListener('pointerdown', startExperience);
+
+    window.addEventListener('resize', () => {
+      width = canvas.width = window.innerWidth;
+      height = canvas.height = window.innerHeight;
+      const currentLabel = activeText;
+      activeText = '';
+      setParticlesForText(currentLabel);
+    });
+
+    setParticlesForText('Click me');
+
+    function frame(now) {
+      const dt = Math.min((now - lastFrame) / 1000, 0.1);
+      lastFrame = now;
+      const nowSec = now / 1000;
+
+      if (state === 'playing') {
+        if (usingRealAudio && !audioEl.paused && isFinite(audioEl.currentTime)) {
+          elapsed = audioEl.currentTime;
+        } else {
+          elapsed += dt;
+        }
+
+        const currentItem = SEQUENCE.find(
+          (item) => elapsed >= item.start && elapsed < item.start + item.duration
+        );
+
+        if (currentItem) {
+          setParticlesForText(currentItem.text);
+        } else if (elapsed >= TOTAL_TIME) {
+          state = 'ended';
+          setParticlesForText('');
+          stopAllSound();
+        } else {
+          setParticlesForText('');
+        }
+      }
+
+      ctx.fillStyle = 'rgba(5, 5, 8, 0.24)';
+      ctx.fillRect(0, 0, width, height);
+
+      sparkles.forEach((s) => {
+        s.update();
+        s.draw();
+      });
+
+      hearts.forEach((h) => {
+        h.update();
+        h.draw();
+      });
+
+      drawLines();
+      particles.forEach((p) => {
+        p.update(nowSec);
+        p.draw();
+      });
+
+      requestAnimationFrame(frame);
+    }
+
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>
